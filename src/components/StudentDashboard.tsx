@@ -581,7 +581,11 @@ export default function StudentDashboard({ userData, onLogout }: StudentDashboar
                 <CardContent className="p-6">
                   <div className="flex justify-between items-start mb-4">
                     <div>
-                      <h3 className="font-semibold text-lg">Outpass #{request.id.slice(0, 8)}</h3>
+                      {request.status === 'approved' ? (
+                        <h3 className="font-semibold text-lg">Outpass #{request.id.slice(0, 8)}</h3>
+                      ) : (
+                        <h3 className="font-semibold text-lg">Outpass Request</h3>
+                      )}
                       <p className="text-muted-foreground">{request.purpose}</p>
                     </div>
                     <Badge 
@@ -594,26 +598,7 @@ export default function StudentDashboard({ userData, onLogout }: StudentDashboar
                     </Badge>
                   </div>
 
-                  {/* Outpass UUID - always visible */}
-                  <div className="flex items-center gap-2 mb-4 p-3 rounded-lg bg-muted/50 border">
-                    <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
-                    <div className="flex-1 min-w-0">
-                      <p className="text-xs text-muted-foreground">Outpass Verification ID</p>
-                      <code className="text-sm font-mono break-all">{request.id}</code>
-                    </div>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      className="shrink-0 h-8 w-8"
-                      onClick={() => copyToClipboard(request.id)}
-                    >
-                      {copiedId === request.id ? (
-                        <Check className="w-4 h-4 text-success" />
-                      ) : (
-                        <Copy className="w-4 h-4" />
-                      )}
-                    </Button>
-                  </div>
+
                   
                   <div className="grid grid-cols-2 md:grid-cols-3 gap-4 text-sm">
                     <div className="flex items-center space-x-2">

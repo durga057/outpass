@@ -139,11 +139,11 @@ serve(async (req) => {
 
     // Handle APPROVAL
     if (action === 'approved') {
-      // Check monthly approval count for this faculty member (only for class_incharge and hod)
+      // Check monthly approval count for this faculty member (only for class_incharge)
       let currentCount = 0;
       let hasExceededLimit = false;
 
-      if (userRole === 'class_incharge' || userRole === 'hod') {
+      if (userRole === 'class_incharge') {
         const { data: approvalCount, error: countError } = await supabase
           .from('faculty_monthly_approvals')
           .select('approval_count')
@@ -161,57 +161,37 @@ serve(async (req) => {
         console.log(`Faculty ${user.id} has ${currentCount} approvals this month (limit: ${MONTHLY_APPROVAL_LIMIT})`);
       }
 
-      // Determine next approval level
-      let nextLevel: string;
-      let finalStatus = 'pending';
+      // If faculty exceeded limit, still allow normal flow (will be escalated by auto-escalate)
+      // Immediate approval for class_incharge and hod (no forward)
       let updateData: any = {
+        status: 'approved',
+        current_approval_level: 'approved',
+        approved_by: user.id,
+        approved_at: now,
+        qr_code: request.qr_code || request_id,
+        visible_to_roles: [],
         updated_at: now,
       };
 
-      if (hasExceededLimit) {
-        console.log(`Faculty has exceeded limit, escalating to principal`);
-        nextLevel = 'principal';
-        updateData.current_approval_level = 'principal';
-        updateData.visible_to_roles = ['principal'];
-      } else {
-        // Normal approval flow
-        if (userRole === 'class_incharge') {
-          nextLevel = 'hod';
-          updateData.current_approval_level = 'hod';
-          updateData.class_incharge_id = user.id;
-          updateData.class_incharge_approved_at = now;
-          updateData.visible_to_roles = ['hod'];
-        } else if (userRole === 'hod') {
-          nextLevel = 'principal';
-          updateData.current_approval_level = 'principal';
-          updateData.hod_id = user.id;
-          updateData.hod_approved_at = now;
-          updateData.visible_to_roles = ['principal'];
-        } else if (userRole === 'principal') {
-          // Final approval by principal
-          finalStatus = 'approved';
-          updateData.status = 'approved';
-          updateData.current_approval_level = 'approved';
-          updateData.principal_id = user.id;
-          updateData.principal_approved_at = now;
-          updateData.approved_by = user.id;
-          updateData.approved_at = now;
-          updateData.qr_code = request.qr_code || request_id;
-          updateData.visible_to_roles = [];
-          nextLevel = 'approved';
-        } else {
-          return new Response(
-            JSON.stringify({ error: 'Invalid role for approval' }),
-            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
-          );
-        }
+      if (userRole === 'class_incharge') {
+        updateData.class_incharge_id = user.id;
+        updateData.class_incharge_approved_at = now;
+      } else if (userRole === 'hod') {
+        updateData.hod_id = user.id;
+        updateData.hod_approved_at = now;
+      } else if (userRole === 'principal') {
+        // Principal final approval (already handled similarly)
+        updateData.principal_id = user.id;
+        updateData.principal_approved_at = now;
       }
 
-      // Update the request
+      // Update the request status to approved
       const { error: updateError } = await supabase
-        .from('outpass_requests')
-        .update(updateData)
-        .eq('id', request_id);
+  .from('outpass_requests')
+  .update(updateData)
+  .eq('id', request_id)
+  .eq('status', 'pending')
+  .eq('current_approval_level', userRole);
 
       if (updateError) {
         console.error('Failed to update request:', updateError);
@@ -219,25 +199,6 @@ serve(async (req) => {
           JSON.stringify({ error: 'Failed to update request status' }),
           { status: 500, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
         );
-      }
-
-      // Update or create approval count (only for class_incharge and hod)
-      if (userRole === 'class_incharge' || userRole === 'hod') {
-        const { error: countUpdateError } = await supabase
-          .from('faculty_monthly_approvals')
-          .upsert({
-            faculty_id: user.id,
-            month_year: currentMonthYear,
-            role: userRole,
-            approval_count: currentCount + 1,
-            updated_at: now,
-          }, {
-            onConflict: 'faculty_id,month_year,role'
-          });
-
-        if (countUpdateError) {
-          console.error('Failed to update approval count:', countUpdateError);
-        }
       }
 
       // Record the approval in the approvals table
@@ -254,26 +215,19 @@ serve(async (req) => {
         console.error('Failed to record approval:', approvalError);
       }
 
-      // Send notification to student
-      const notificationMessage = finalStatus === 'approved' 
-        ? `Your outpass request has been fully approved and is ready for use`
-        : hasExceededLimit
-        ? `Your outpass request has been escalated to ${nextLevel} (faculty approval limit reached)`
-        : `Your outpass request has been approved by ${userRole} and sent to ${nextLevel}`;
-
+      // Send notification to student about approval
+      const notificationMessage = `Your outpass request has been approved by ${userRole}.`;
       const { error: notificationError } = await supabase
         .from('notifications')
         .insert({
           user_id: request.student_id,
           request_id: request_id,
-          type: finalStatus === 'approved' ? 'student_accept' : 'status_update',
+          type: 'student_accept',
           message: notificationMessage,
           payload: {
             action: 'approved',
             approver_role: userRole,
-            next_level: nextLevel,
             comments: comments,
-            escalated: hasExceededLimit,
           },
         });
 
@@ -282,39 +236,33 @@ serve(async (req) => {
       }
 
       // If final approval, notify security personnel
-      if (finalStatus === 'approved') {
-        const { data: securityUsers } = await supabase
-          .from('profiles')
-          .select('id')
-          .eq('role', 'security');
+      const { data: securityUsers } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('role', 'security');
 
-        if (securityUsers && securityUsers.length > 0) {
-          const securityNotifications = securityUsers.map((sec) => ({
-            user_id: sec.id,
-            request_id: request_id,
-            type: 'forward_to_security',
-            message: `New approved outpass for ${request.student?.full_name || 'student'}`,
-            payload: {
-              student_id: request.student_id,
-              student_name: request.student?.full_name,
-              reg_no: request.student?.reg_no,
-              purpose: request.purpose,
-            },
-          }));
+      if (securityUsers && securityUsers.length > 0) {
+        const securityNotifications = securityUsers.map((sec) => ({
+          user_id: sec.id,
+          request_id: request_id,
+          type: 'forward_to_security',
+          message: `New approved outpass for ${request.student?.full_name || 'student'}`,
+          payload: {
+            student_id: request.student_id,
+            student_name: request.student?.full_name,
+            reg_no: request.student?.reg_no,
+            purpose: request.purpose,
+          },
+        }));
 
-          await supabase.from('notifications').insert(securityNotifications);
-        }
+        await supabase.from('notifications').insert(securityNotifications);
       }
 
       return new Response(
         JSON.stringify({ 
           success: true, 
-          message: finalStatus === 'approved' 
-            ? 'Request fully approved' 
-            : `Request approved and forwarded to ${nextLevel}`,
-          status: finalStatus,
-          next_level: nextLevel,
-          escalated: hasExceededLimit,
+          message: 'Request approved',
+          status: 'approved',
         }),
         { status: 200, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
       );
@@ -340,9 +288,11 @@ serve(async (req) => {
       }
 
       const { error: updateError } = await supabase
-        .from('outpass_requests')
-        .update(updateData)
-        .eq('id', request_id);
+  .from('outpass_requests')
+  .update(updateData)
+  .eq('id', request_id)
+  .eq('status', 'pending')
+  .eq('current_approval_level', userRole);
 
       if (updateError) {
         console.error('Failed to update request:', updateError);

@@ -1,1 +1,3 @@
-project_id = "scvnobonxbgndfqessld"
+project_id = "hqxavlyyiclunpbsfern"
+[functions.auto-escalate]
+verify_jwt = false
